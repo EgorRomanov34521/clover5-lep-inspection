@@ -1,0 +1,17 @@
+---
+- name: Install ROS extra packages
+  become: true
+  ansible.builtin.apt:
+    name:
+      - "ros-{{ ros_distro }}-camera-info-manager"
+      - "ros-{{ ros_distro }}-cv-bridge"
+      - "ros-{{ ros_distro }}-diagnostics"
+      - "ros-{{ ros_distro }}-image-geometry"
+      - "ros-{{ ros_distro }}-image-view"
+      - "ros-{{ ros_distro }}-tf-transformations"
+      - "nlohmann-json3-dev"
+    state: present
+  tags:
+    - ros2-extra
+    - core
+    - simulation

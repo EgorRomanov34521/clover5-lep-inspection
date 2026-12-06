@@ -1,0 +1,3 @@
+---
+# GeographicLib datasets are installed via native ansible tasks.
+# See tasks/main.yaml for the three dataset models (geoids, gravity, magnetic).

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Мониторинг ЛЭП — Клевер 5</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #12161f; color: #e6edf3; margin: 0; padding: 20px; }
+  h1 { margin-top: 0; font-size: 22px; }
+  .controls { display: flex; gap: 12px; margin-bottom: 18px; align-items: center; }
+  button { padding: 12px 22px; font-size: 15px; font-weight: bold; border: none; border-radius: 6px; cursor: pointer; }
+  .btn-start { background: #2ea043; color: white; }
+  .btn-stop { background: #d29922; color: #12161f; }
+  .btn-kill { background: #da3633; color: white; }
+  .status { margin-left: 12px; font-size: 15px; padding: 8px 14px; background: #1f2633; border-radius: 6px; }
+  .grid { display: grid; grid-template-columns: 520px 1fr; gap: 20px; }
+  canvas { background: #1b2230; border: 1px solid #30363d; border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; background: #1b2230; border-radius: 8px; overflow: hidden; }
+  th, td { padding: 10px 12px; border-bottom: 1px solid #30363d; text-align: left; font-size: 14px; }
+  th { background: #252e40; }
+  .badge { padding: 3px 8px; border-radius: 4px; font-weight: bold; }
+  .c-black { background: #333; color: #fff; }
+  .c-brown { background: #7c3f18; color: #fff; }
+  .c-red { background: #c92a2a; color: #fff; }
+</style>
+</head>
+<body>
+  <h1>Система мониторинга ЛЭП (ROS 2 / Клевер 5)</h1>
+  <div class="controls">
+    <button class="btn-start" onclick="sendCmd('start')">▶ Старт миссии</button>
+    <button class="btn-stop" onclick="sendCmd('stop')">⏹ Стоп (Посадка)</button>
+    <button class="btn-kill" onclick="sendCmd('kill')">⚠ KILL SWITCH</button>
+    <div class="status">Статус: <b id="st">IDLE</b> | Дрон: <span id="dr">—</span></div>
+  </div>
+  <div class="grid">
+    <div><canvas id="map" width="500" height="500"></canvas></div>
+    <div>
+      <table>
+        <thead>
+          <tr>
+            <th>Опора №</th>
+            <th>Координаты (X, Y)</th>
+            <th>Изолятор №</th>
+            <th>Цвет</th>
+            <th>Состояние</th>
+          </tr>
+        </thead>
+        <tbody id="tbl"></tbody>
+      </table>
+    </div>
+  </div>
+<script>
+const canvas = document.getElementById('map');
+const ctx = canvas.getContext('2d');
+const SCALE = 38;
+const PAD = 22;
+
+function toPx(x, y) {
+  return [PAD + x * SCALE, canvas.height - (PAD + y * SCALE)];
+}
+
+function sendCmd(cmd) {
+  return fetch('/api/' + cmd, { method: 'POST' });
+}
+
+function drawMap(data) {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#8b949e';
+  ctx.font = '9px monospace';
+  for (let ix = 0; ix < 12; ix++) {
+    for (let iy = 0; iy < 12; iy++) {
+      const [px, py] = toPx(ix, iy);
+      ctx.strokeStyle = '#30363d';
+      ctx.strokeRect(px - 6, py - 6, 12, 12);
+      ctx.fillText(ix * 12 + iy, px - 5, py + 14);
+    }
+  }
+  const towers = data.towers || [];
+  if (towers.length > 1) {
+    ctx.strokeStyle = '#58a6ff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    towers.forEach((t, i) => {
+      const [px, py] = toPx(t.x, t.y);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+  }
+  towers.forEach(t => {
+    const [px, py] = toPx(t.x, t.y);
+    ctx.fillStyle = '#f0883e';
+    ctx.beginPath();
+    ctx.arc(px, py, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText('Опора #' + t.tower_id, px + 10, py - 6);
+    Object.values(t.insulators || {}).forEach((it, idx) => {
+      ctx.fillStyle = it.color === 'red' ? '#ff4d4f' : (it.color === 'brown' ? '#a0522d' : '#111');
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1;
+      const ox = px - 15 + idx * 10;
+      const oy = py + 14;
+      ctx.beginPath();
+      ctx.arc(ox, oy, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+  });
+  if (data.drone) {
+    const [dx, dy] = toPx(data.drone[0], data.drone[1]);
+    ctx.fillStyle = '#3fb950';
+    ctx.beginPath();
+    ctx.arc(dx, dy, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+}
+
+async function poll() {
+  try {
+    const res = await fetch('/api/state');
+    const data = await res.json();
+    document.getElementById('st').textContent = data.status;
+    if (data.drone) {
+      document.getElementById('dr').textContent =
+        `X=${data.drone[0].toFixed(2)}, Y=${data.drone[1].toFixed(2)}, Z=${data.drone[2].toFixed(2)}`;
+    }
+    drawMap(data);
+    document.getElementById('tbl').innerHTML = (data.insulators || []).map(it =>
+      `<tr><td>#${it.tower_id}</td><td>(${it.tower_x.toFixed(2)}, ${it.tower_y.toFixed(2)})</td><td>№${it.insulator_number}</td><td><span class="badge c-${it.color}">${it.color}</span></td><td>${it.state}</td></tr>`
+    ).join('');
+  } catch (e) {}
+}
+setInterval(poll, 500);
+poll();
+</script>
+</body>
+</html>

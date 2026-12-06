@@ -1,0 +1,6 @@
+- name: Install Docker Engine
+  hosts: "{{ target | default('local') }}"
+
+  roles:
+    - role: clover2.dev.docker
+      tags: [docker]
