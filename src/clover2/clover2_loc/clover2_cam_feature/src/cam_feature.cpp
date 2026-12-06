@@ -1,0 +1,260 @@
+// clover2
+#include <clover2_common/lifecycle_node.hpp>
+#include <clover2_common/node_context.hpp>
+#include <clover2_common/util/parameter.hpp>
+
+#include <clover2/cam_feature/cam_feature.hpp>
+#include <clover2/cam_feature/diagnostics/markers_task.hpp>
+
+// opencv
+#include <cv_bridge/cv_bridge.hpp>
+
+// ROS2
+#include <image_transport/image_transport.hpp>
+#include <rclcpp/executor.hpp>
+#include <rclcpp/logging.hpp>
+#include <sensor_msgs/image_encodings.hpp>
+
+// STL
+#include <exception>
+#include <functional>
+#include <list>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+const std::vector<std::string> default_plugin_ids = {"aruco"};
+const std::vector<std::string> default_plugin_types = {
+    "clover2::cam_feature::plugins::aruco"};
+
+}  // namespace
+
+namespace clover2::cam_feature {
+
+cam_feature::cam_feature(const rclcpp::NodeOptions& options)
+    : clover2_common::lifecycle_node("cam_feature", options) {
+    declare_parameter("feature_plugins", default_plugin_ids);
+
+    for (size_t i = 0; i < default_plugin_ids.size(); i++) {
+        declare_parameter(default_plugin_ids[i] + ".plugin",
+                          default_plugin_types[i]);
+    }
+
+    register_on_configure(
+        std::bind(&cam_feature::on_configure, this, std::placeholders::_1));
+    register_on_activate(
+        std::bind(&cam_feature::on_activate, this, std::placeholders::_1));
+    register_on_deactivate(
+        std::bind(&cam_feature::on_deactivate, this, std::placeholders::_1));
+    register_on_cleanup(
+        std::bind(&cam_feature::on_cleanup, this, std::placeholders::_1));
+    register_on_shutdown(
+        std::bind(&cam_feature::on_shutdown, this, std::placeholders::_1));
+}
+
+cam_feature::~cam_feature() = default;
+
+cam_feature::CallbackReturn cam_feature::on_configure(
+    const rclcpp_lifecycle::State& state) {
+    auto node_context = std::make_shared<clover2_common::node_context>(*this);
+
+    try {
+        m_map_client = std::make_shared<clover2_map::client>(this);
+    } catch (const std::exception& e) {
+        RCLCPP_ERROR(get_logger(), "Fail to create map: %s", e.what());
+        on_cleanup(state);
+        return CallbackReturn::FAILURE;
+    }
+
+    get_parameter("feature_plugins", m_plugin_ids);
+    if (m_plugin_ids == default_plugin_ids) {
+        for (size_t i = 0; i < m_plugin_ids.size(); i++) {
+            std::string param_name = default_plugin_ids[i] + ".plugin";
+            clover2_common::util::declare_parameter_if_not_declared(
+                this, param_name, default_plugin_types[i]);
+        }
+    }
+
+    for (const auto& id : m_plugin_ids) {
+        std::string param_name = id + ".plugin";
+        if (!has_parameter(param_name)) {
+            declare_parameter<std::string>(param_name);
+        }
+
+        std::string plugin_type;
+        if (!get_parameter(param_name, plugin_type)) {
+            RCLCPP_ERROR(get_logger(), "Plugin type for %s not set.",
+                         id.c_str());
+        }
+
+        try {
+            auto plugin = m_plugin_loader.createSharedInstance(plugin_type);
+            RCLCPP_INFO(get_logger(), "Created plugin %s with type %s",
+                        id.c_str(), plugin_type.c_str());
+
+            plugin->configure(id, node_context, m_map_client);
+
+            m_plugins.insert({id, plugin});
+        } catch (const std::exception& e) {
+            RCLCPP_ERROR(get_logger(), "Fail to load plugin. Exception: %s",
+                         e.what());
+            on_cleanup(state);
+            return CallbackReturn::FAILURE;
+        }
+    }
+
+    RCLCPP_INFO(get_logger(), "Configure");
+    return CallbackReturn::SUCCESS;
+}
+
+cam_feature::CallbackReturn cam_feature::on_activate(
+    const rclcpp_lifecycle::State& state) {
+    auto diagnostics = get_node_diagnostics_interface();
+    diagnostics->add<diagnostics::markers_task>();
+    diagnostics->get<diagnostics::markers_task>().set_clock(get_clock());
+
+    for (const auto& [name, id] : m_plugins) {
+        try {
+            id->activate();
+        } catch (const std::exception& e) {
+            RCLCPP_ERROR(get_logger(), "Fail to load plugin. Exception: %s",
+                         e.what());
+            on_deactivate(state);
+            return CallbackReturn::FAILURE;
+        }
+    }
+
+    auto camera_qos = rclcpp::QoS(1).best_effort().durability_volatile();
+
+    try {
+        m_markers_pub = create_publisher<clover2_pose_msgs::msg::MarkerFrame>(
+            "~/output/markers", rclcpp::SensorDataQoS());
+
+        m_image_debug_pub = create_publisher<sensor_msgs::msg::Image>(
+            "~/output/debug", rclcpp::SystemDefaultsQoS());
+
+        m_camera_info_sub = create_subscription<sensor_msgs::msg::CameraInfo>(
+            "~/input/camera_info", camera_qos,
+            std::bind(&cam_feature::camera_info_callback, this,
+                      std::placeholders::_1));
+
+        m_image_sub = create_subscription<sensor_msgs::msg::Image>(
+            "~/input/image_raw", camera_qos,
+            std::bind(&cam_feature::image_callback, this,
+                      std::placeholders::_1));
+    } catch (const std::exception& e) {
+        RCLCPP_ERROR(get_logger(), "Fail to create topics. Exception: %s",
+                     e.what());
+        on_deactivate(state);
+        return CallbackReturn::FAILURE;
+    }
+
+    RCLCPP_INFO(get_logger(), "Activated with %zu plugins.", m_plugins.size());
+    return CallbackReturn::SUCCESS;
+}
+
+cam_feature::CallbackReturn cam_feature::on_deactivate(
+    const rclcpp_lifecycle::State& /* state */) {
+    m_image_sub.reset();
+    m_camera_info_sub.reset();
+    m_markers_pub.reset();
+    m_image_debug_pub.reset();
+
+    for (auto it = m_plugins.begin(); it != m_plugins.end(); ++it) {
+        it->second->deactivate();
+    }
+
+    get_node_diagnostics_interface()->remove<diagnostics::markers_task>();
+
+    RCLCPP_INFO(get_logger(), "Deactivate.");
+    return CallbackReturn::SUCCESS;
+}
+
+cam_feature::CallbackReturn cam_feature::on_cleanup(
+    const rclcpp_lifecycle::State& /* state */) {
+    for (auto it = m_plugins.begin(); it != m_plugins.end(); ++it) {
+        it->second->cleanup();
+    }
+
+    m_plugins.clear();
+    m_map_client.reset();
+
+    RCLCPP_INFO(get_logger(), "Cleaned up.");
+    return CallbackReturn::SUCCESS;
+}
+
+cam_feature::CallbackReturn cam_feature::on_shutdown(
+    const rclcpp_lifecycle::State& /* state */) {
+    RCLCPP_INFO(get_logger(), "Shutting down");
+    return CallbackReturn::SUCCESS;
+}
+
+void cam_feature::image_callback(
+    const sensor_msgs::msg::Image::ConstSharedPtr msg) {
+    cv_bridge::CvImageConstPtr cv_ptr = cv_bridge::toCvShare(msg);
+    const cv::Mat& image = cv_ptr->image;
+
+    std::shared_ptr<cv::Mat> debug;
+    if (m_image_debug_pub->get_subscription_count() != 0) {
+        debug = std::make_shared<cv::Mat>(image.clone());
+    }
+
+    clover2_pose_msgs::msg::MarkerFrame markers;
+    cv::Matx33d km;
+    cv::Mat_<double> distortion;
+
+    if (!m_camera_model.initialized()) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                             "Camera info not initialized");
+        return;
+    }
+
+    km = m_camera_model.fullIntrinsicMatrix();
+    distortion = m_camera_model.distortionCoeffs();
+
+    markers.header.frame_id = m_camera_model.tfFrame();
+    markers.header.stamp = msg->header.stamp;
+    markers.camera_info = m_camera_model.cameraInfo();
+
+    std::list<clover2_pose_msgs::msg::Marker> marker_list;
+    for (const auto& [name, plugin] : m_plugins) {
+        auto poses = plugin->process(msg->header, image, km, distortion, debug);
+        marker_list.insert(marker_list.end(), poses.begin(), poses.end());
+    }
+
+    markers.markers.reserve(marker_list.size());
+    markers.markers.insert(markers.markers.begin(), marker_list.begin(),
+                           marker_list.end());
+
+    m_markers_pub->publish(std::move(markers));
+    get_node_diagnostics_interface()
+        ->get<diagnostics::markers_task>()
+        .update_markers(markers.header.stamp, markers.markers.size());
+
+    if (debug && m_image_debug_pub->get_subscription_count() != 0) {
+        cv_bridge::CvImage cv_out;
+        cv_out.header.frame_id = msg->header.frame_id;
+        cv_out.header.stamp = msg->header.stamp;
+        cv_out.encoding = sensor_msgs::image_encodings::BGR8;
+        cv_out.image = *debug;
+        m_image_debug_pub->publish(*cv_out.toImageMsg());
+    }
+}
+
+void cam_feature::camera_info_callback(
+    const sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) {
+    if (msg->height == 0 || msg->width == 0 || msg->d.empty()) {
+        return;
+    }
+
+    m_camera_model.fromCameraInfo(*msg);
+}
+
+}  // namespace clover2::cam_feature
+
+#include <rclcpp_components/register_node_macro.hpp>
+
+RCLCPP_COMPONENTS_REGISTER_NODE(clover2::cam_feature::cam_feature)

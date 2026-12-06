@@ -1,0 +1,15 @@
+/build
+/install
+/log
+
+/.vscode
+/.zed
+
+.cache
+
+*.DS_Store
+
+*.pyc
+__pycache__
+
+px4_sim/prebuilt/

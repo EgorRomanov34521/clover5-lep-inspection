@@ -1,0 +1,12 @@
+/**:
+  ros__parameters:
+    use_intra_process_comms: true
+    feature_plugins: ["aruco"]
+    aruco:
+      plugin: "clover2::cam_feature::plugins::aruco"
+      cornerRefinementMethod: 2
+      minMarkerPerimeterRate: 0.0375
+      adaptiveThreshConstant: 25.0
+      marker_dict: "4X4_1000"
+      solve_pnp_method: "ippe_square" # Options: "iterative", "p3p", "ap3p", "eppnp", "dls", "upnp", "ippe" "ippe_square"
+      aruco_pattern_pos: "center" # Options: "center", "top_left"
