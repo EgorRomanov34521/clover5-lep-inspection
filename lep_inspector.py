@@ -83,9 +83,11 @@ class LepInspector(Node):
         req.custom_mode = 'OFFBOARD'
         self.mode_cli.call(req)
         time.sleep(1)
-        req = CommandBool.Request()
-        req.value = True
-        self.arm_cli.call(req)
+        from clover2_nav_msgs.srv import ArmDisarm
+        arm_cli = self.create_client(ArmDisarm, '/fcu_bridge/arm_disarm')
+        req = ArmDisarm.Request()
+        req.arm = True
+        arm_cli.call(req)
         for _ in range(200):
             self.send_setpoint(0.0, 0.0, 1.6)
             time.sleep(0.04)
@@ -94,7 +96,12 @@ class LepInspector(Node):
         self.get_logger().info('Mission started')
         self.mission_active = True
         self.takeoff()
-        time.sleep(2)
+        self.get_logger().info('Waiting for pose...')
+        for i in range(300):
+            if self.current_pose is not None:
+                self.get_logger().info(f'Pose received: z={self.current_pose.pose.position.z:.2f}')
+                break
+            time.sleep(0.1)
         if self.current_pose is None:
             self.get_logger().error('No pose after takeoff')
             self.mission_active = False
