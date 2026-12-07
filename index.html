@@ -2,137 +2,195 @@
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
-<title>Мониторинг ЛЭП — Клевер 5</title>
+<title>Клевер 5 — инспекция ЛЭП (НТО)</title>
 <style>
-  body { font-family: Arial, sans-serif; background: #12161f; color: #e6edf3; margin: 0; padding: 20px; }
-  h1 { margin-top: 0; font-size: 22px; }
-  .controls { display: flex; gap: 12px; margin-bottom: 18px; align-items: center; }
-  button { padding: 12px 22px; font-size: 15px; font-weight: bold; border: none; border-radius: 6px; cursor: pointer; }
-  .btn-start { background: #2ea043; color: white; }
-  .btn-stop { background: #d29922; color: #12161f; }
-  .btn-kill { background: #da3633; color: white; }
-  .status { margin-left: 12px; font-size: 15px; padding: 8px 14px; background: #1f2633; border-radius: 6px; }
-  .grid { display: grid; grid-template-columns: 520px 1fr; gap: 20px; }
-  canvas { background: #1b2230; border: 1px solid #30363d; border-radius: 8px; }
-  table { width: 100%; border-collapse: collapse; background: #1b2230; border-radius: 8px; overflow: hidden; }
-  th, td { padding: 10px 12px; border-bottom: 1px solid #30363d; text-align: left; font-size: 14px; }
-  th { background: #252e40; }
-  .badge { padding: 3px 8px; border-radius: 4px; font-weight: bold; }
-  .c-black { background: #333; color: #fff; }
-  .c-brown { background: #7c3f18; color: #fff; }
-  .c-red { background: #c92a2a; color: #fff; }
+/* Общий каркас */
+body { font: 13px 'Segoe UI', sans-serif; background: #f4f5f7; color: #222; margin: 0; padding: 14px; }
+h1 { font-size: 18px; margin: 0 0 10px 0; color: #1a3d6b; }
+.sub { font-size: 11px; color: #888; margin-top: -8px; margin-bottom: 12px; }
+
+/* Панель управления */
+.toolbar { display: flex; gap: 8px; align-items: center; padding: 8px 10px; background: #fff; border: 1px solid #d0d7de; border-radius: 4px; margin-bottom: 10px; }
+.toolbar button { padding: 7px 14px; font-size: 12px; border-radius: 3px; border: 1px solid #999; background: #fff; cursor: pointer; }
+.toolbar button:hover:not(:disabled) { background: #eef2f6; }
+.toolbar button:disabled { opacity: .45; cursor: not-allowed; }
+.btn-go { background: #2ea043 !important; color: #fff; border-color: #2ea043 !important; }
+.btn-stop { background: #d29922 !important; color: #fff; border-color: #d29922 !important; }
+.btn-kill { background: #c92a2a !important; color: #fff; border-color: #c92a2a !important; }
+.status { margin-left: auto; font-family: monospace; font-size: 11px; color: #555; }
+
+/* Двухколоночный layout */
+.row { display: grid; grid-template-columns: 540px 1fr; gap: 10px; }
+.panel { background: #fff; border: 1px solid #d0d7de; border-radius: 4px; padding: 10px; }
+.panel h3 { margin: 0 0 8px 0; font-size: 13px; color: #1a3d6b; border-bottom: 1px solid #eee; padding-bottom: 4px; }
+
+canvas { display: block; border: 1px solid #ccc; background: #fff; }
+
+/* Таблица изоляторов */
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { padding: 5px 8px; border-bottom: 1px solid #eee; text-align: left; }
+th { background: #f0f3f6; font-weight: 600; color: #444; }
+tr:hover td { background: #fafbfc; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; border: 1px solid #666; }
+.d-black { background: #222; }
+.d-brown { background: #8b4513; }
+.d-red { background: #c92a2a; }
+
+footer { margin-top: 10px; font-size: 10px; color: #888; text-align: center; }
 </style>
 </head>
 <body>
-  <h1>Система мониторинга ЛЭП (ROS 2 / Клевер 5)</h1>
-  <div class="controls">
-    <button class="btn-start" onclick="sendCmd('start')">▶ Старт миссии</button>
-    <button class="btn-stop" onclick="sendCmd('stop')">⏹ Стоп (Посадка)</button>
-    <button class="btn-kill" onclick="sendCmd('kill')">⚠ KILL SWITCH</button>
-    <div class="status">Статус: <b id="st">IDLE</b> | Дрон: <span id="dr">—</span></div>
+
+<h1>Инспекция ЛЭП квадрокоптером «Клевер 5»</h1>
+<div class="sub">Мониторинг изоляторов • ROS 2 + Gazebo • НТО</div>
+
+<div class="toolbar">
+  <button id="bstart" class="btn-go" onclick="cmd('start')">▶ Старт</button>
+  <button class="btn-stop" onclick="cmd('stop')">⏹ Стоп (посадка)</button>
+  <button class="btn-kill" onclick="cmd('kill')">⚠ Kill switch</button>
+  <span class="status">Статус: <b id="st">IDLE</b> · Дрон: <span id="dr">—</span></span>
+</div>
+
+<div class="row">
+  <!-- Левая колонка: карта -->
+  <div class="panel">
+    <h3>План участка (aruco_map)</h3>
+    <canvas id="map" width="520" height="520"></canvas>
   </div>
-  <div class="grid">
-    <div><canvas id="map" width="500" height="500"></canvas></div>
-    <div>
-      <table>
-        <thead>
-          <tr>
-            <th>Опора №</th>
-            <th>Координаты (X, Y)</th>
-            <th>Изолятор №</th>
-            <th>Цвет</th>
-            <th>Состояние</th>
-          </tr>
-        </thead>
-        <tbody id="tbl"></tbody>
-      </table>
-    </div>
+
+  <!-- Правая колонка: таблица -->
+  <div class="panel">
+    <h3>Обнаруженные изоляторы</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Опора</th><th>Центр (x, y)</th><th>№</th><th>Цвет</th><th>Состояние</th>
+        </tr>
+      </thead>
+      <tbody id="tbl"></tbody>
+    </table>
   </div>
+</div>
+
+<footer>Веб-интерфейс оператора · сбор данных из топика <code>/insulators</code></footer>
+
 <script>
-const canvas = document.getElementById('map');
-const ctx = canvas.getContext('2d');
-const SCALE = 38;
-const PAD = 22;
+const cv = document.getElementById('map');
+const ctx = cv.getContext('2d');
+const SC = 40, PAD = 20;                    // масштаб пиксель/метр
+const toPx = (x, y) => [PAD + x*SC, cv.height - (PAD + y*SC)];
 
-function toPx(x, y) {
-  return [PAD + x * SCALE, canvas.height - (PAD + y * SCALE)];
-}
+function cmd(c) { fetch('/api/' + c, {method: 'POST'}); }
 
-function sendCmd(cmd) {
-  return fetch('/api/' + cmd, { method: 'POST' });
-}
-
-function drawMap(data) {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = '#8b949e';
+// ---- отрисовка карты ----
+function drawMap(d) {
+  ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.font = '9px monospace';
-  for (let ix = 0; ix < 12; ix++) {
-    for (let iy = 0; iy < 12; iy++) {
-      const [px, py] = toPx(ix, iy);
-      ctx.strokeStyle = '#30363d';
-      ctx.strokeRect(px - 6, py - 6, 12, 12);
-      ctx.fillText(ix * 12 + iy, px - 5, py + 14);
+  ctx.fillStyle = '#ccc';
+  ctx.fillText('aruco_map, 12×12 м', 6, 12);
+
+  // сетка маркеров ArUco (шаг 1 м, 12×12)
+  for (let i = 0; i < 12; i++) {
+    for (let j = 0; j < 12; j++) {
+      const [px, py] = toPx(i, j);
+      ctx.strokeStyle = '#d0d7de';
+      ctx.strokeRect(px-4, py-4, 8, 8);
+      ctx.fillStyle = '#aaa';
+      ctx.fillText(String(i*12 + j), px-5, py+14);
     }
   }
-  const towers = data.towers || [];
-  if (towers.length > 1) {
-    ctx.strokeStyle = '#58a6ff';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    towers.forEach((t, i) => {
-      const [px, py] = toPx(t.x, t.y);
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    });
-    ctx.stroke();
-  }
-  towers.forEach(t => {
-    const [px, py] = toPx(t.x, t.y);
-    ctx.fillStyle = '#f0883e';
-    ctx.beginPath();
-    ctx.arc(px, py, 8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#fff';
-    ctx.font = 'bold 12px sans-serif';
-    ctx.fillText('Опора #' + t.tower_id, px + 10, py - 6);
-    Object.values(t.insulators || {}).forEach((it, idx) => {
-      ctx.fillStyle = it.color === 'red' ? '#ff4d4f' : (it.color === 'brown' ? '#a0522d' : '#111');
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 1;
-      const ox = px - 15 + idx * 10;
-      const oy = py + 14;
-      ctx.beginPath();
-      ctx.arc(ox, oy, 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    });
+
+  // провода пролётов (из SDF мира)
+  ctx.strokeStyle = '#4a4a4a'; ctx.lineWidth = 1.5;
+  (d.wires || []).forEach(w => {
+    const [a,b] = toPx(w[0], w[1]);
+    const [c,e] = toPx(w[2], w[3]);
+    ctx.beginPath(); ctx.moveTo(a,b); ctx.lineTo(c,e); ctx.stroke();
   });
-  if (data.drone) {
-    const [dx, dy] = toPx(data.drone[0], data.drone[1]);
-    ctx.fillStyle = '#3fb950';
+
+  // опоры: траверсы + 4 изолятора с номерами
+  (d.towers || []).forEach(t => {
+    const [cx, cy] = toPx(t.x, t.y);
+
+    // основание (схематично)
+    ctx.fillStyle = '#f0883e';
+    ctx.beginPath(); ctx.arc(cx, cy, 5, 0, 7); ctx.fill();
+
+    // траверсы (верхняя и нижняя)
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.arc(dx, dy, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 2;
+    ctx.moveTo(cx-22, cy-8); ctx.lineTo(cx+22, cy-8);   // верхний ярус
+    ctx.moveTo(cx-22, cy+4); ctx.lineTo(cx+22, cy+4);   // нижний ярус
+    ctx.moveTo(cx, cy-14); ctx.lineTo(cx, cy+10);        // корпус
     ctx.stroke();
+
+    // подпись опоры
+    ctx.fillStyle = '#1a3d6b'; ctx.font = 'bold 11px sans-serif';
+    ctx.fillText('Опора #' + t.tower_id, cx + 28, cy - 2);
+    ctx.font = '9px monospace';
+    ctx.fillStyle = '#666';
+    ctx.fillText('(' + t.x.toFixed(2) + ', ' + t.y.toFixed(2) + ')', cx + 28, cy + 10);
+
+    // изоляторы по позициям 1..4:
+    //   1 - верх справа,  2 - верх слева,
+    //   3 - низ  слева,   4 - низ  справа  (вид с лицевой стороны)
+    const ins = t.insulators || {};
+    const places = {
+      1: [cx+22, cy-8], 2: [cx-22, cy-8],
+      3: [cx-22, cy+4], 4: [cx+22, cy+4]
+    };
+    for (const n of [1,2,3,4]) {
+      const it = ins[n];
+      const [ix, iy] = places[n];
+      // изолятор (цилиндр)
+      ctx.fillStyle = it ? colorClass(it.color).replace('d-','') === 'black' ? '#222'
+                       : colorClass(it.color).replace('d-','') === 'brown' ? '#8b4513' : '#c92a2a' : '#aaa';
+      ctx.fillRect(ix-2, iy-6, 4, 12);
+      ctx.strokeStyle = '#000'; ctx.lineWidth = 1;
+      ctx.strokeRect(ix-2, iy-6, 4, 12);
+      // номер
+      ctx.fillStyle = '#000'; ctx.font = 'bold 10px monospace';
+      ctx.fillText(String(n), ix + 6, iy + 4);
+    }
+  });
+
+  // положение дрона
+  if (d.drone) {
+    const [dx, dy] = toPx(d.drone[0], d.drone[1]);
+    ctx.fillStyle = '#2ea043';
+    ctx.beginPath(); ctx.arc(dx, dy, 6, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#2ea043'; ctx.font = '10px sans-serif';
+    ctx.fillText('дрон', dx + 9, dy + 4);
   }
 }
 
+function colorClass(c) { return 'd-' + (c === 'black' || c === 'brown' || c === 'red' ? c : 'black'); }
+
+// ---- опрос состояния ----
 async function poll() {
   try {
-    const res = await fetch('/api/state');
-    const data = await res.json();
-    document.getElementById('st').textContent = data.status;
-    if (data.drone) {
+    const d = await (await fetch('/api/state')).json();
+    document.getElementById('st').textContent = d.status || '—';
+    // блокируем Старт, пока идёт миссия или посадка
+    document.getElementById('bstart').disabled =
+      (d.status === 'RUNNING' || d.status === 'LANDING');
+    if (d.drone) {
       document.getElementById('dr').textContent =
-        `X=${data.drone[0].toFixed(2)}, Y=${data.drone[1].toFixed(2)}, Z=${data.drone[2].toFixed(2)}`;
+        'x=' + d.drone[0].toFixed(2) + ' y=' + d.drone[1].toFixed(2) + ' z=' + d.drone[2].toFixed(2);
     }
-    drawMap(data);
-    document.getElementById('tbl').innerHTML = (data.insulators || []).map(it =>
-      `<tr><td>#${it.tower_id}</td><td>(${it.tower_x.toFixed(2)}, ${it.tower_y.toFixed(2)})</td><td>№${it.insulator_number}</td><td><span class="badge c-${it.color}">${it.color}</span></td><td>${it.state}</td></tr>`
-    ).join('');
-  } catch (e) {}
+    drawMap(d);
+    // таблица изоляторов (данные из топика /insulators)
+    document.getElementById('tbl').innerHTML = (d.insulators || []).map(it => `
+      <tr>
+        <td><b>#${it.tower_id}</b></td>
+        <td>(${it.tower_x.toFixed(2)}, ${it.tower_y.toFixed(2)})</td>
+        <td>${it.insulator_number}</td>
+        <td><span class="dot ${colorClass(it.color)}"></span> ${it.color}</td>
+        <td>${it.state}</td>
+      </tr>
+    `).join('') || '<tr><td colspan="5" style="text-align:center;color:#aaa;padding:20px;">данных пока нет</td></tr>';
+  } catch (e) { /* сервер недоступен */ }
 }
 setInterval(poll, 500);
 poll();
