@@ -1,199 +1,170 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html>
 <head>
-<meta charset="UTF-8">
-<title>Клевер 5 — инспекция ЛЭП (НТО)</title>
-<style>
-/* Общий каркас */
-body { font: 13px 'Segoe UI', sans-serif; background: #f4f5f7; color: #222; margin: 0; padding: 14px; }
-h1 { font-size: 18px; margin: 0 0 10px 0; color: #1a3d6b; }
-.sub { font-size: 11px; color: #888; margin-top: -8px; margin-bottom: 12px; }
-
-/* Панель управления */
-.toolbar { display: flex; gap: 8px; align-items: center; padding: 8px 10px; background: #fff; border: 1px solid #d0d7de; border-radius: 4px; margin-bottom: 10px; }
-.toolbar button { padding: 7px 14px; font-size: 12px; border-radius: 3px; border: 1px solid #999; background: #fff; cursor: pointer; }
-.toolbar button:hover:not(:disabled) { background: #eef2f6; }
-.toolbar button:disabled { opacity: .45; cursor: not-allowed; }
-.btn-go { background: #2ea043 !important; color: #fff; border-color: #2ea043 !important; }
-.btn-stop { background: #d29922 !important; color: #fff; border-color: #d29922 !important; }
-.btn-kill { background: #c92a2a !important; color: #fff; border-color: #c92a2a !important; }
-.status { margin-left: auto; font-family: monospace; font-size: 11px; color: #555; }
-
-/* Двухколоночный layout */
-.row { display: grid; grid-template-columns: 540px 1fr; gap: 10px; }
-.panel { background: #fff; border: 1px solid #d0d7de; border-radius: 4px; padding: 10px; }
-.panel h3 { margin: 0 0 8px 0; font-size: 13px; color: #1a3d6b; border-bottom: 1px solid #eee; padding-bottom: 4px; }
-
-canvas { display: block; border: 1px solid #ccc; background: #fff; }
-
-/* Таблица изоляторов */
-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-th, td { padding: 5px 8px; border-bottom: 1px solid #eee; text-align: left; }
-th { background: #f0f3f6; font-weight: 600; color: #444; }
-tr:hover td { background: #fafbfc; }
-.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; border: 1px solid #666; }
-.d-black { background: #222; }
-.d-brown { background: #8b4513; }
-.d-red { background: #c92a2a; }
-
-footer { margin-top: 10px; font-size: 10px; color: #888; text-align: center; }
-</style>
+    <meta charset="UTF-8">
+    <title>LEP Inspector</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background: #f5f5f5; }
+        .container { max-width: 1200px; margin: 0 auto; }
+        h1 { color: #333; }
+        .controls { margin: 20px 0; }
+        button { background: #4CAF50; color: white; padding: 12px 24px; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; margin-right: 10px; }
+        button:hover { background: #45a049; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        button.stop { background: #f44336; }
+        button.stop:hover { background: #da190b; }
+        button.kill { background: #ff5722; }
+        button.kill:hover { background: #e64a19; }
+        .map-container { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        canvas { border: 1px solid #ddd; background: #fafafa; }
+        .insulators-list { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; }
+        th { background: #f5f5f5; }
+        .status-ok { color: #4CAF50; }
+        .status-warn { color: #ff9800; }
+        .status-error { color: #f44336; }
+    </style>
 </head>
 <body>
-
-<h1>Инспекция ЛЭП квадрокоптером «Клевер 5»</h1>
-<div class="sub">Мониторинг изоляторов • ROS 2 + Gazebo • НТО</div>
-
-<div class="toolbar">
-  <button id="bstart" class="btn-go" onclick="cmd('start')">▶ Старт</button>
-  <button class="btn-stop" onclick="cmd('stop')">⏹ Стоп (посадка)</button>
-  <button class="btn-kill" onclick="cmd('kill')">⚠ Kill switch</button>
-  <span class="status">Статус: <b id="st">IDLE</b> · Дрон: <span id="dr">—</span></span>
-</div>
-
-<div class="row">
-  <!-- Левая колонка: карта -->
-  <div class="panel">
-    <h3>План участка (aruco_map)</h3>
-    <canvas id="map" width="520" height="520"></canvas>
-  </div>
-
-  <!-- Правая колонка: таблица -->
-  <div class="panel">
-    <h3>Обнаруженные изоляторы</h3>
-    <table>
-      <thead>
-        <tr>
-          <th>Опора</th><th>Центр (x, y)</th><th>№</th><th>Цвет</th><th>Состояние</th>
-        </tr>
-      </thead>
-      <tbody id="tbl"></tbody>
-    </table>
-  </div>
-</div>
-
-<footer>Веб-интерфейс оператора · сбор данных из топика <code>/insulators</code></footer>
-
-<script>
-const cv = document.getElementById('map');
-const ctx = cv.getContext('2d');
-const SC = 40, PAD = 20;                    // масштаб пиксель/метр
-const toPx = (x, y) => [PAD + x*SC, cv.height - (PAD + y*SC)];
-
-function cmd(c) { fetch('/api/' + c, {method: 'POST'}); }
-
-// ---- отрисовка карты ----
-function drawMap(d) {
-  ctx.clearRect(0, 0, cv.width, cv.height);
-  ctx.font = '9px monospace';
-  ctx.fillStyle = '#ccc';
-  ctx.fillText('aruco_map, 12×12 м', 6, 12);
-
-  // сетка маркеров ArUco (шаг 1 м, 12×12)
-  for (let i = 0; i < 12; i++) {
-    for (let j = 0; j < 12; j++) {
-      const [px, py] = toPx(i, j);
-      ctx.strokeStyle = '#d0d7de';
-      ctx.strokeRect(px-4, py-4, 8, 8);
-      ctx.fillStyle = '#aaa';
-      ctx.fillText(String(i*12 + j), px-5, py+14);
-    }
-  }
-
-  // провода пролётов (из SDF мира)
-  ctx.strokeStyle = '#4a4a4a'; ctx.lineWidth = 1.5;
-  (d.wires || []).forEach(w => {
-    const [a,b] = toPx(w[0], w[1]);
-    const [c,e] = toPx(w[2], w[3]);
-    ctx.beginPath(); ctx.moveTo(a,b); ctx.lineTo(c,e); ctx.stroke();
-  });
-
-  // опоры: траверсы + 4 изолятора с номерами
-  (d.towers || []).forEach(t => {
-    const [cx, cy] = toPx(t.x, t.y);
-
-    // основание (схематично)
-    ctx.fillStyle = '#f0883e';
-    ctx.beginPath(); ctx.arc(cx, cy, 5, 0, 7); ctx.fill();
-
-    // траверсы (верхняя и нижняя)
-    ctx.strokeStyle = '#333'; ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(cx-22, cy-8); ctx.lineTo(cx+22, cy-8);   // верхний ярус
-    ctx.moveTo(cx-22, cy+4); ctx.lineTo(cx+22, cy+4);   // нижний ярус
-    ctx.moveTo(cx, cy-14); ctx.lineTo(cx, cy+10);        // корпус
-    ctx.stroke();
-
-    // подпись опоры
-    ctx.fillStyle = '#1a3d6b'; ctx.font = 'bold 11px sans-serif';
-    ctx.fillText('Опора #' + t.tower_id, cx + 28, cy - 2);
-    ctx.font = '9px monospace';
-    ctx.fillStyle = '#666';
-    ctx.fillText('(' + t.x.toFixed(2) + ', ' + t.y.toFixed(2) + ')', cx + 28, cy + 10);
-
-    // изоляторы по позициям 1..4:
-    //   1 - верх справа,  2 - верх слева,
-    //   3 - низ  слева,   4 - низ  справа  (вид с лицевой стороны)
-    const ins = t.insulators || {};
-    const places = {
-      1: [cx+22, cy-8], 2: [cx-22, cy-8],
-      3: [cx-22, cy+4], 4: [cx+22, cy+4]
-    };
-    for (const n of [1,2,3,4]) {
-      const it = ins[n];
-      const [ix, iy] = places[n];
-      // изолятор (цилиндр)
-      ctx.fillStyle = it ? colorClass(it.color).replace('d-','') === 'black' ? '#222'
-                       : colorClass(it.color).replace('d-','') === 'brown' ? '#8b4513' : '#c92a2a' : '#aaa';
-      ctx.fillRect(ix-2, iy-6, 4, 12);
-      ctx.strokeStyle = '#000'; ctx.lineWidth = 1;
-      ctx.strokeRect(ix-2, iy-6, 4, 12);
-      // номер
-      ctx.fillStyle = '#000'; ctx.font = 'bold 10px monospace';
-      ctx.fillText(String(n), ix + 6, iy + 4);
-    }
-  });
-
-  // положение дрона
-  if (d.drone) {
-    const [dx, dy] = toPx(d.drone[0], d.drone[1]);
-    ctx.fillStyle = '#2ea043';
-    ctx.beginPath(); ctx.arc(dx, dy, 6, 0, 7); ctx.fill();
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = '#2ea043'; ctx.font = '10px sans-serif';
-    ctx.fillText('дрон', dx + 9, dy + 4);
-  }
-}
-
-function colorClass(c) { return 'd-' + (c === 'black' || c === 'brown' || c === 'red' ? c : 'black'); }
-
-// ---- опрос состояния ----
-async function poll() {
-  try {
-    const d = await (await fetch('/api/state')).json();
-    document.getElementById('st').textContent = d.status || '—';
-    // блокируем Старт, пока идёт миссия или посадка
-    document.getElementById('bstart').disabled =
-      (d.status === 'RUNNING' || d.status === 'LANDING');
-    if (d.drone) {
-      document.getElementById('dr').textContent =
-        'x=' + d.drone[0].toFixed(2) + ' y=' + d.drone[1].toFixed(2) + ' z=' + d.drone[2].toFixed(2);
-    }
-    drawMap(d);
-    // таблица изоляторов (данные из топика /insulators)
-    document.getElementById('tbl').innerHTML = (d.insulators || []).map(it => `
-      <tr>
-        <td><b>#${it.tower_id}</b></td>
-        <td>(${it.tower_x.toFixed(2)}, ${it.tower_y.toFixed(2)})</td>
-        <td>${it.insulator_number}</td>
-        <td><span class="dot ${colorClass(it.color)}"></span> ${it.color}</td>
-        <td>${it.state}</td>
-      </tr>
-    `).join('') || '<tr><td colspan="5" style="text-align:center;color:#aaa;padding:20px;">данных пока нет</td></tr>';
-  } catch (e) { /* сервер недоступен */ }
-}
-setInterval(poll, 500);
-poll();
-</script>
+    <div class="container">
+        <h1>LEP Inspector</h1>
+        <div class="controls">
+            <button id="startBtn" onclick="startMission()">Старт</button>
+            <button id="stopBtn" class="stop" onclick="stopMission()" disabled>Стоп</button>
+            <button id="killBtn" class="kill" onclick="killMission()" disabled>Kill switch</button>
+        </div>
+        <div class="map-container">
+            <h2>Карта</h2>
+            <canvas id="mapCanvas" width="800" height="600"></canvas>
+        </div>
+        <div class="insulators-list">
+            <h2>Обнаруженные изоляторы</h2>
+            <table id="insulatorsTable">
+                <thead>
+                    <tr>
+                        <th>Опора</th>
+                        <th>X</th>
+                        <th>Y</th>
+                        <th>Номер</th>
+                        <th>Состояние</th>
+                    </tr>
+                </thead>
+                <tbody id="insulatorsBody">
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <script>
+        let pollInterval;
+        function startMission() {
+            document.getElementById('startBtn').disabled = true;
+            document.getElementById('stopBtn').disabled = false;
+            document.getElementById('killBtn').disabled = false;
+            fetch('/start', { method: 'POST' })
+                .then(response => response.json())
+                .then(data => {
+                    console.log(data.message);
+                    startPolling();
+                })
+                .catch(error => console.error(error));
+        }
+        function stopMission() {
+            fetch('/stop', { method: 'POST' })
+                .then(response => response.json())
+                .then(data => {
+                    console.log(data.message);
+                    document.getElementById('startBtn').disabled = false;
+                    document.getElementById('stopBtn').disabled = true;
+                    document.getElementById('killBtn').disabled = true;
+                    stopPolling();
+                })
+                .catch(error => console.error(error));
+        }
+        function killMission() {
+            fetch('/kill', { method: 'POST' })
+                .then(response => response.json())
+                .then(data => {
+                    console.log(data.message);
+                    document.getElementById('startBtn').disabled = false;
+                    document.getElementById('stopBtn').disabled = true;
+                    document.getElementById('killBtn').disabled = true;
+                    stopPolling();
+                })
+                .catch(error => console.error(error));
+        }
+        function startPolling() {
+            pollInterval = setInterval(updateStatus, 1000);
+        }
+        function stopPolling() {
+            clearInterval(pollInterval);
+        }
+        function updateStatus() {
+            fetch('/api/status')
+                .then(response => response.json())
+                .then(data => {
+                    updateMap(data.pose, data.insulators);
+                    updateInsulatorsList(data.insulators);
+                    if (!data.active) {
+                        document.getElementById('startBtn').disabled = false;
+                        document.getElementById('stopBtn').disabled = true;
+                        document.getElementById('killBtn').disabled = true;
+                        stopPolling();
+                    }
+                })
+                .catch(error => console.error(error));
+        }
+        function updateMap(pose, insulators) {
+            const canvas = document.getElementById('mapCanvas');
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            const scale = 50;
+            const offsetX = canvas.width / 2;
+            const offsetY = canvas.height / 2;
+            ctx.fillStyle = '#ddd';
+            ctx.fillRect(offsetX - 5, offsetY - 5, 10, 10);
+            ctx.strokeStyle = '#999';
+            ctx.beginPath();
+            ctx.moveTo(0, offsetY);
+            ctx.lineTo(canvas.width, offsetY);
+            ctx.moveTo(offsetX, 0);
+            ctx.lineTo(offsetX, canvas.height);
+            ctx.stroke();
+            insulators.forEach(ins => {
+                const x = offsetX + ins.x * scale;
+                const y = offsetY - ins.y * scale;
+                ctx.fillStyle = ins.status === 'ok' ? '#4CAF50' : ins.status === 'warn' ? '#ff9800' : '#f44336';
+                ctx.beginPath();
+                ctx.arc(x, y, 8, 0, 2 * Math.PI);
+                ctx.fill();
+                ctx.fillStyle = '#000';
+                ctx.font = '10px Arial';
+                ctx.fillText(ins.pole_id + '-' + ins.number, x + 10, y);
+            });
+            if (pose) {
+                const px = offsetX + pose.x * scale;
+                const py = offsetY - pose.y * scale;
+                ctx.fillStyle = '#2196F3';
+                ctx.beginPath();
+                ctx.arc(px, py, 6, 0, 2 * Math.PI);
+                ctx.fill();
+            }
+        }
+        function updateInsulatorsList(insulators) {
+            const tbody = document.getElementById('insulatorsBody');
+            tbody.innerHTML = '';
+            insulators.forEach(ins => {
+                const row = tbody.insertRow();
+                row.insertCell(0).textContent = ins.pole_id;
+                row.insertCell(1).textContent = ins.x.toFixed(2);
+                row.insertCell(2).textContent = ins.y.toFixed(2);
+                row.insertCell(3).textContent = ins.number;
+                const statusCell = row.insertCell(4);
+                statusCell.textContent = ins.status;
+                statusCell.className = 'status-' + ins.status;
+            });
+        }
+        updateStatus();
+    </script>
 </body>
 </html>

@@ -1,34 +1,28 @@
-# clover2-dev
+# LEP Inspector
 
-## Quick start
+Система автономного осмотра ЛЭП дроном клевер2
 
-1. Install [Docker](https://docs.docker.com/engine/install/).
-2. Install [VSCode](https://code.visualstudio.com/download/).
-3. Install [Dev Container Extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers/).
-4. Open project in `Dev Container`. Press `Ctrl+Shift+P` and enter `Reopen in Container`.
-5. Select `clover2-dev:universe-devel` or `clover2-dev:universe-devel (NVIDIA)` if you have nvidia GPU
+## Архитектура
+Нода lep_inspector.py на ros2 и python. Веб-интерфейс на порту 8080 для запуска миссии. Aruco-трекер для локализации в пространстве. Симулятор gazebo с миром clover2_aruco.sdf
 
-## Setup depends
+## Запуск
+    cd ~/clover2-dev
+    source /opt/ros/jazzy/setup.bash
+    source install/setup.bash
+    ros2 launch clover2_sim gz_simple.launch.py enable_front_camera:=true
+    python3 lep_inspector.py
 
-Inside `Dev Container`
-```bash
-vcs import src --recursive < repos/simulation_stable.yaml
-```
-for stable version or
-```bash
-vcs import src --recursive < repos/simulation_latest.yaml
-```
-for latest version (could be unstable).
+Открыть в браузере http://localhost:8080 и нажать старт
 
-## Build
+## Структура
+lep_inspector.py - основная нода миссии
+index.html - веб-интерфейс
+world_gen.py - генератор мира с эталоном
+calibration.yaml - калибровка камеры
+src/clover2-sim/ - пакеты симулятора
 
-```bash
-source /opt/ros/jazzy/setup.bash
-colcon build --symlink-install --cmake-args  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-```
+## Зависимости
+ros2 jazzy, gazeo, PX4, mavros, opencv, aruco
 
-## Run
-```bash
-source ./install/setup.bash
-ros2 launch clover2_sim gz_simple.launch.py
-```
+## Лицензия
+MIT
